@@ -344,7 +344,7 @@ class _SimulatorPageState extends State<SimulatorPage>
         Text(switch (sim.protocol) {
           Protocol.stopWait => '一次发送一帧，超时后重传当前帧。',
           Protocol.goBackN => '累积确认。超时后重传所有已发送但未确认的帧。',
-          Protocol.selectiveRepeat => '逐帧确认并缓存乱序帧，仅重传超时的帧。',
+          Protocol.selectiveRepeat => '缓存乱序帧，累积确认；收到 NAK 或超时后重传对应帧。',
         }, style: const TextStyle(color: muted, fontSize: 12, height: 1.6)),
         const SizedBox(height: 14),
         _settingField(

@@ -20,6 +20,7 @@ abstract class ArqProtocol {
     Receiver receiver,
     int frame,
     void Function(int) ack,
+    void Function(int) nak,
     void Function(String) log,
   );
   void timedOut(

@@ -106,7 +106,9 @@ class TimelinePainter extends CustomPainter {
         final midpoint = Offset((a.dx + b.dx) / 2, (a.dy + b.dy) / 2);
         final label =
             '${t.ack
-                ? 'ACK '
+                ? t.nak
+                      ? 'NAK '
+                      : 'ACK '
                 : t.repeat
                 ? '重传 '
                 : '帧 '}${t.sequence}';

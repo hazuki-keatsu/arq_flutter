@@ -91,7 +91,7 @@ class ArqSimulation {
     );
   }
 
-  void _ack(int frame) {
+  void _ack(int frame, {bool nak = false}) {
     transmissions.add(
       Transmission(
         _id++,
@@ -100,27 +100,37 @@ class ArqSimulation {
         time,
         time + travelTime,
         sequenceSpace: sender.protocol.sequenceSpace,
+        nak: nak,
       ),
     );
-    _log('发送确认 ACK ${frame % sender.protocol.sequenceSpace}');
+    _log(
+      '发送${nak ? '否认 NAK' : '确认 ACK'} ${frame % sender.protocol.sequenceSpace}',
+    );
   }
 
   void _receiveData(int frame) {
     _log('数据帧 ${frame % sender.protocol.sequenceSpace} 到达接收方');
-    receiver.onData(frame, _ack, _log);
+    receiver.onData(frame, _ack, (frame) => _ack(frame, nak: true), _log);
   }
 
   void _receiveAck(int frame) {
     _log('确认 ACK ${frame % sender.protocol.sequenceSpace} 到达发送方');
-    if (frame < sender.base ||
-        frame >= sender.next ||
-        !sender.sent.contains(frame)) {
+    if (frame <= sender.base ||
+        frame > sender.next ||
+        !sender.sent.contains(frame - 1)) {
       _log('确认已过期或不在发送窗口');
       return;
     }
     sender.onAck(frame, time, settings.timeout);
     _fillWindow();
     if (complete) _log('全部数据已确认，传输完成');
+  }
+
+  void _receiveNak(int frame) {
+    _log('否认 NAK ${frame % sender.protocol.sequenceSpace} 到达发送方');
+    if (frame >= sender.base && sender.sent.contains(frame)) {
+      _send(frame, repeat: true);
+    }
   }
 
   void _onTimeout(int frame) {
@@ -136,7 +146,13 @@ class ArqSimulation {
   bool drop(Transmission transmission) {
     if (!transmission.activeAt(time)) return false;
     transmission.droppedAt = time;
-    _log('手动丢弃${transmission.ack ? '确认 ACK' : '数据帧'} ${transmission.sequence}');
+    _log(
+      '手动丢弃${transmission.nak
+          ? '否认 NAK'
+          : transmission.ack
+          ? '确认 ACK'
+          : '数据帧'} ${transmission.sequence}',
+    );
     return true;
   }
 
@@ -178,7 +194,9 @@ class ArqSimulation {
           .toList();
       for (final item in arrivals) {
         item.delivered = true;
-        if (item.ack) {
+        if (item.nak) {
+          _receiveNak(item.frame);
+        } else if (item.ack) {
           _receiveAck(item.frame);
         } else {
           _receiveData(item.frame);
@@ -194,8 +212,7 @@ class ArqSimulation {
       final sends = _scheduled.where((s) => s.time <= time + 1e-9).toList();
       _scheduled.removeWhere((s) => s.time <= time + 1e-9);
       for (final item in sends) {
-        if (item.frame >= sender.base &&
-            !sender.acknowledged.contains(item.frame)) {
+        if (item.frame >= sender.base) {
           _send(item.frame, repeat: item.repeat);
         }
       }

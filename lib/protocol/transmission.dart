@@ -7,6 +7,7 @@ class Transmission {
     this.end, {
     required this.sequenceSpace,
     this.repeat = false,
+    this.nak = false,
   });
   final int id;
   final int frame;
@@ -14,6 +15,7 @@ class Transmission {
   final double start;
   final double end;
   final bool repeat;
+  final bool nak;
   final int sequenceSpace;
   double? droppedAt;
   bool delivered = false;
