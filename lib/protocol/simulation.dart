@@ -49,8 +49,17 @@ class ArqSimulation {
   double _nextSendTime = 0;
   bool started = false;
   int _id = 0;
+  int _created = 0;
+  bool preserveOrder = true;
+  bool deliveryError = false;
+  bool _completionLogged = false;
 
-  bool get complete => sender.base == settings.totalFrames;
+  bool get complete =>
+      started &&
+      sender.acknowledged >= settings.totalFrames &&
+      _scheduled.isEmpty &&
+      sender.deadlines.isEmpty &&
+      transmissions.every((item) => item.delivered || item.droppedAt != null);
   void start() {
     if (started) return;
     started = true;
@@ -63,9 +72,16 @@ class ArqSimulation {
       log.insert(0, '${time.toStringAsFixed(1)}s  $message');
 
   void _fillWindow() {
-    while (sender.next < settings.totalFrames &&
-        sender.next < sender.base + sender.protocol.window) {
-      final frame = sender.next++;
+    while (_created < settings.totalFrames &&
+        sequenceDistance(
+              sender.base,
+              sender.next,
+              sender.protocol.sequenceSpace,
+            ) <
+            sender.protocol.window) {
+      final frame = sender.next;
+      sender.next = (sender.next + 1) % sender.protocol.sequenceSpace;
+      sender.payloads[frame] = _created++;
       final at = math.max(time, _nextSendTime);
       _scheduled.add(_ScheduledSend(frame, at, false));
       _nextSendTime = at + sendInterval;
@@ -74,7 +90,7 @@ class ArqSimulation {
 
   void _send(int frame, {bool repeat = false}) {
     sender.sent.add(frame);
-    transmissions.add(
+    _transmit(
       Transmission(
         _id++,
         frame,
@@ -83,16 +99,17 @@ class ArqSimulation {
         time + travelTime,
         sequenceSpace: sender.protocol.sequenceSpace,
         repeat: repeat,
+        payload: sender.payloads[frame],
       ),
     );
     sender.onSent(frame, time, settings.timeout);
     _log(
-      '${repeat ? '重传' : '发送'}数据帧 ${frame % sender.protocol.sequenceSpace}（#${frame + 1}）',
+      '${repeat ? '重传' : '发送'}数据帧 $frame（数据 #${sender.payloads[frame]! + 1}）',
     );
   }
 
   void _ack(int frame, {bool nak = false}) {
-    transmissions.add(
+    _transmit(
       Transmission(
         _id++,
         frame,
@@ -108,27 +125,70 @@ class ArqSimulation {
     );
   }
 
-  void _receiveData(int frame) {
+  void _transmit(Transmission transmission) {
+    if (preserveOrder) {
+      for (final previous in transmissions) {
+        if (previous.ack == transmission.ack && previous.activeAt(time)) {
+          transmission.end = math.max(transmission.end, previous.end + 0.001);
+        }
+      }
+    }
+    transmissions.add(transmission);
+  }
+
+  void _receiveData(int frame, int payload) {
     _log('数据帧 ${frame % sender.protocol.sequenceSpace} 到达接收方');
-    receiver.onData(frame, _ack, (frame) => _ack(frame, nak: true), _log);
+    final previousCount = receiver.delivered.length;
+    receiver.onData(
+      frame,
+      payload,
+      _ack,
+      (frame) => _ack(frame, nak: true),
+      _log,
+    );
+    for (var i = previousCount; i < receiver.delivered.length; i++) {
+      if (receiver.delivered[i] != i) {
+        deliveryError = true;
+        _log('交付异常：期望数据 #${i + 1}，实际交付数据 #${receiver.delivered[i] + 1}');
+      }
+    }
   }
 
   void _receiveAck(int frame) {
     _log('确认 ACK ${frame % sender.protocol.sequenceSpace} 到达发送方');
-    if (frame <= sender.base ||
-        frame > sender.next ||
-        !sender.sent.contains(frame - 1)) {
+    final distance = sequenceDistance(
+      sender.base,
+      frame,
+      sender.protocol.sequenceSpace,
+    );
+    final outstanding = sequenceDistance(
+      sender.base,
+      sender.next,
+      sender.protocol.sequenceSpace,
+    );
+    if (distance == 0 ||
+        distance > outstanding ||
+        !List.generate(
+          distance,
+          (i) => (sender.base + i) % sender.protocol.sequenceSpace,
+        ).every(sender.sent.contains)) {
       _log('确认已过期或不在发送窗口');
       return;
     }
+    final oldBase = sender.base;
     sender.onAck(frame, time, settings.timeout);
+    _scheduled.removeWhere(
+      (item) =>
+          item.repeat &&
+          sequenceDistance(oldBase, item.frame, sender.protocol.sequenceSpace) <
+              distance,
+    );
     _fillWindow();
-    if (complete) _log('全部数据已确认，传输完成');
   }
 
   void _receiveNak(int frame) {
     _log('否认 NAK ${frame % sender.protocol.sequenceSpace} 到达发送方');
-    if (frame >= sender.base && sender.sent.contains(frame)) {
+    if (sender.sent.contains(frame)) {
       _send(frame, repeat: true);
     }
   }
@@ -152,6 +212,35 @@ class ArqSimulation {
           : transmission.ack
           ? '确认 ACK'
           : '数据帧'} ${transmission.sequence}',
+    );
+    return true;
+  }
+
+  bool delay(Transmission transmission, double seconds) {
+    if (!transmission.activeAt(time) ||
+        !seconds.isFinite ||
+        seconds <= 0 ||
+        seconds > 3600) {
+      return false;
+    }
+    transmission.postpone(time, seconds);
+    if (preserveOrder) {
+      var lastEnd = transmission.end;
+      for (final later
+          in transmissions.skipWhile((t) => t != transmission).skip(1)) {
+        if (later.ack == transmission.ack && later.activeAt(time)) {
+          final newEnd = math.max(later.end, lastEnd + 0.001);
+          if (newEnd > later.end) later.postpone(time, newEnd - later.end);
+          lastEnd = later.end;
+        }
+      }
+    }
+    _log(
+      '延迟${transmission.nak
+          ? 'NAK'
+          : transmission.ack
+          ? 'ACK'
+          : '数据帧'} ${transmission.sequence} ${seconds.toStringAsFixed(1)} 秒',
     );
     return true;
   }
@@ -199,7 +288,7 @@ class ArqSimulation {
         } else if (item.ack) {
           _receiveAck(item.frame);
         } else {
-          _receiveData(item.frame);
+          _receiveData(item.frame, item.payload!);
         }
       }
       final due = sender.deadlines.entries
@@ -212,11 +301,16 @@ class ArqSimulation {
       final sends = _scheduled.where((s) => s.time <= time + 1e-9).toList();
       _scheduled.removeWhere((s) => s.time <= time + 1e-9);
       for (final item in sends) {
-        if (item.frame >= sender.base) {
+        if (sender.payloads.containsKey(item.frame) &&
+            (!item.repeat || sender.sent.contains(item.frame))) {
           _send(item.frame, repeat: item.repeat);
         }
       }
     }
     time = target;
+    if (complete && !_completionLogged) {
+      _completionLogged = true;
+      _log('所有传输已结束');
+    }
   }
 }

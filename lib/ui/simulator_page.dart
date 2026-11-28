@@ -20,6 +20,9 @@ class _SimulatorPageState extends State<SimulatorPage>
   Duration? lastTick;
   bool playing = false;
   double speed = 1;
+  bool delayMode = false;
+  bool preserveOrder = true;
+  final delayController = TextEditingController(text: '30');
   final settingsByProtocol = {
     for (final protocol in Protocol.values)
       protocol: ExperimentSettings.defaults(protocol),
@@ -93,6 +96,7 @@ class _SimulatorPageState extends State<SimulatorPage>
     framesController.dispose();
     timeoutController.dispose();
     windowController.dispose();
+    delayController.dispose();
     timelineController.dispose();
     super.dispose();
   }
@@ -103,7 +107,8 @@ class _SimulatorPageState extends State<SimulatorPage>
       playing = false;
       final selected = protocol ?? sim.protocol;
       final settings = settingsByProtocol[selected]!;
-      sim = ArqSimulation(selected, settings: settings);
+      sim = ArqSimulation(selected, settings: settings)
+        ..preserveOrder = preserveOrder;
       loadSettings(settings);
     });
   }
@@ -111,7 +116,8 @@ class _SimulatorPageState extends State<SimulatorPage>
   void toggle() {
     setState(() {
       if (sim.complete) {
-        sim = ArqSimulation(sim.protocol, settings: sim.settings);
+        sim = ArqSimulation(sim.protocol, settings: sim.settings)
+          ..preserveOrder = preserveOrder;
       }
       sim.start();
       playing = !playing;
@@ -320,6 +326,47 @@ class _SimulatorPageState extends State<SimulatorPage>
           '模拟时间  ${sim.time.toStringAsFixed(1)} s',
           style: const TextStyle(color: muted, fontSize: 12),
         ),
+        const SizedBox(height: 12),
+        const Divider(color: Color(0xffedf0f5)),
+        const Text(
+          '点击条带操作',
+          style: TextStyle(
+            color: ink,
+            fontSize: 14,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        Material(
+          color: Colors.transparent,
+          child: SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('保持信道顺序', style: TextStyle(fontSize: 12)),
+            subtitle: const Text(
+              '关闭后延迟帧可能乱序到达',
+              style: TextStyle(fontSize: 10),
+            ),
+            value: preserveOrder,
+            onChanged: sim.started
+                ? null
+                : (value) => setState(() {
+                    preserveOrder = value;
+                    sim.preserveOrder = value;
+                  }),
+          ),
+        ),
+        DropdownButton<bool>(
+          value: delayMode,
+          isExpanded: true,
+          items: const [
+            DropdownMenuItem(value: false, child: Text('丢弃')),
+            DropdownMenuItem(value: true, child: Text('延迟')),
+          ],
+          onChanged: (value) => setState(() => delayMode = value!),
+        ),
+        if (delayMode) ...[
+          const SizedBox(height: 6),
+          _settingField('额外延迟（秒）', delayController, decimal: true),
+        ],
         const SizedBox(height: 20),
         const Divider(color: Color(0xffedf0f5)),
         const SizedBox(height: 12),
@@ -384,7 +431,7 @@ class _SimulatorPageState extends State<SimulatorPage>
             Expanded(
               child: OutlinedButton(
                 onPressed: applySettings,
-                child: const Text('应用设置并重置'),
+                child: const Text('应用设置'),
               ),
             ),
             IconButton(
@@ -502,8 +549,8 @@ class _SimulatorPageState extends State<SimulatorPage>
                         _participant('发送方', 'SENDER', blue),
                         const Spacer(),
                         if (constraints.maxWidth >= 420)
-                          const Text(
-                            '点击传输中的条带以丢帧',
+                          Text(
+                            delayMode ? '点击传输中的条带以延迟' : '点击传输中的条带以丢帧',
                             style: TextStyle(color: muted, fontSize: 11),
                           ),
                         const Spacer(),
@@ -552,7 +599,28 @@ class _SimulatorPageState extends State<SimulatorPage>
                                   size,
                                 );
                                 if (frame != null) {
-                                  setState(() => sim.drop(frame));
+                                  if (delayMode) {
+                                    final seconds = double.tryParse(
+                                      delayController.text.trim(),
+                                    );
+                                    if (seconds == null ||
+                                        !seconds.isFinite ||
+                                        seconds <= 0 ||
+                                        seconds > 3600) {
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                            const SnackBar(
+                                              content: Text(
+                                                '延迟时间须大于 0 且不超过 3600 秒',
+                                              ),
+                                            ),
+                                          );
+                                    } else {
+                                      setState(() => sim.delay(frame, seconds));
+                                    }
+                                  } else {
+                                    setState(() => sim.drop(frame));
+                                  }
                                 }
                               },
                               child: CustomPaint(painter: painter, size: size),
@@ -633,9 +701,9 @@ class _SimulatorPageState extends State<SimulatorPage>
   Widget _receiverStatus() => _statusBox(
     '接收方 ${sim.protocol != Protocol.selectiveRepeat ? '· 窗口 1' : ''}',
     [
-      '期待序号  ${sim.receiver.expected % sim.sender.protocol.sequenceSpace} | 已交付 ${sim.receiver.delivered.length} / ${sim.settings.totalFrames}',
+      '期待序号  ${sim.receiver.expected % sim.sender.protocol.sequenceSpace} | 已交付 ${sim.receiver.delivered.length} / ${sim.settings.totalFrames} | ${sim.deliveryError ? '交付异常' : ''}',
       if (sim.protocol == Protocol.selectiveRepeat)
-        '缓存  ${sim.receiver.buffer.isEmpty ? '—' : (sim.receiver.buffer.toList()..sort()).map((n) => n % sim.sender.protocol.sequenceSpace).join('、')}',
+        '缓存  ${sim.receiver.buffer.isEmpty ? '—' : (sim.receiver.buffer.keys.toList()..sort()).join('、')}',
     ],
     teal,
   );

@@ -18,10 +18,12 @@ class SelectiveRepeatProtocol implements ArqProtocol {
 
   @override
   void acknowledge(Sender sender, int frame, double time, double timeout) {
-    while (sender.base < frame) {
+    while (sender.base != frame) {
       sender.deadlines.remove(sender.base);
       sender.sent.remove(sender.base);
-      sender.base++;
+      sender.payloads.remove(sender.base);
+      sender.acknowledged++;
+      sender.base = (sender.base + 1) % sequenceSpace;
     }
   }
 
@@ -29,17 +31,22 @@ class SelectiveRepeatProtocol implements ArqProtocol {
   void receive(
     Receiver receiver,
     int frame,
+    int payload,
     void Function(int) ack,
     void Function(int) nak,
     void Function(String) log,
   ) {
-    if (frame >= receiver.expected && frame < receiver.expected + window) {
-      if (receiver.buffer.add(frame)) log('缓存数据帧 ${frame % sequenceSpace}');
+    final distance = sequenceDistance(receiver.expected, frame, sequenceSpace);
+    if (distance < window) {
+      if (!receiver.buffer.containsKey(frame)) {
+        receiver.buffer[frame] = payload;
+        log('缓存数据帧 $frame');
+      }
       var delivered = false;
-      while (receiver.buffer.remove(receiver.expected)) {
-        receiver.delivered.add(receiver.expected);
+      while (receiver.buffer.containsKey(receiver.expected)) {
+        receiver.delivered.add(receiver.buffer.remove(receiver.expected)!);
         log('按序交付数据帧 ${receiver.expected % sequenceSpace}');
-        receiver.expected++;
+        receiver.expected = (receiver.expected + 1) % sequenceSpace;
         delivered = true;
       }
       if (delivered) {
@@ -50,8 +57,8 @@ class SelectiveRepeatProtocol implements ArqProtocol {
         nak(receiver.expected);
         receiver.nakSent = true;
       }
-    } else if (frame < receiver.expected &&
-        frame >= receiver.expected - window) {
+    } else if (sequenceDistance(frame, receiver.expected, sequenceSpace) <=
+        window) {
       log('重复帧 ${frame % sequenceSpace}，再次确认');
       ack(receiver.expected);
     } else {

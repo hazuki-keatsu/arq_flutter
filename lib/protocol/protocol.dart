@@ -19,6 +19,7 @@ abstract class ArqProtocol {
   void receive(
     Receiver receiver,
     int frame,
+    int payload,
     void Function(int) ack,
     void Function(int) nak,
     void Function(String) log,
@@ -30,3 +31,6 @@ abstract class ArqProtocol {
     void Function(int) scheduleResend,
   );
 }
+
+int sequenceDistance(int from, int to, int space) =>
+    (to - from + space) % space;

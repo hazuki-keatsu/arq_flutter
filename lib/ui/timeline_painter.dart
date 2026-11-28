@@ -12,24 +12,24 @@ class TimelinePainter extends CustomPainter {
   static const double senderX = 76;
   static const double stroke = 24;
 
-  (Offset, Offset) _line(Transmission t, Size size) {
+  List<Offset> _line(Transmission t, Size size) {
     final left = senderX;
     final right = math.max(left + 1, size.width - 38);
     final visibleEnd = math.min(t.droppedAt ?? t.end, sim.time);
-    final progress = ((visibleEnd - t.start) / (t.end - t.start)).clamp(
-      0.0,
-      1.0,
-    );
+    final progress = t.progressAt(visibleEnd);
     final startX = t.ack ? right : left;
     final endX = t.ack ? left : right;
     final nowY = size.height - 25;
-    return (
-      Offset(startX, nowY - (sim.time - t.start) * scale),
-      Offset(
-        startX + (endX - startX) * progress,
-        nowY - (sim.time - visibleEnd) * scale,
-      ),
+    Offset point(double time, double progress) => Offset(
+      startX + (endX - startX) * progress,
+      nowY - (sim.time - time) * scale,
     );
+    return [
+      point(t.start, 0),
+      for (final (time, progress) in t.positions)
+        if (time < visibleEnd) point(time, progress),
+      point(visibleEnd, progress),
+    ];
   }
 
   Transmission? hitTestFrame(Offset point, Size size) {
@@ -37,18 +37,21 @@ class TimelinePainter extends CustomPainter {
     var closestDistance = 22.0;
     for (final t in sim.transmissions.reversed) {
       if (!t.activeAt(sim.time)) continue;
-      final (a, b) = _line(t, size);
-      final delta = b - a;
-      final length2 = delta.dx * delta.dx + delta.dy * delta.dy;
-      final fraction = length2 == 0
-          ? 0.0
-          : (((point.dx - a.dx) * delta.dx + (point.dy - a.dy) * delta.dy) /
-                    length2)
-                .clamp(0.0, 1.0);
-      final distance = (point - (a + delta * fraction)).distance;
-      if (distance <= closestDistance) {
-        closest = t;
-        closestDistance = distance;
+      final points = _line(t, size);
+      for (var i = 1; i < points.length; i++) {
+        final a = points[i - 1];
+        final delta = points[i] - a;
+        final length2 = delta.dx * delta.dx + delta.dy * delta.dy;
+        final fraction = length2 == 0
+            ? 0.0
+            : (((point.dx - a.dx) * delta.dx + (point.dy - a.dy) * delta.dy) /
+                      length2)
+                  .clamp(0.0, 1.0);
+        final distance = (point - (a + delta * fraction)).distance;
+        if (distance <= closestDistance) {
+          closest = t;
+          closestDistance = distance;
+        }
       }
     }
     return closest;
@@ -74,7 +77,9 @@ class TimelinePainter extends CustomPainter {
     canvas.clipRect(Offset.zero & size);
     for (final t in sim.transmissions) {
       if (t.start > sim.time) continue;
-      final (a, b) = _line(t, size);
+      final points = _line(t, size);
+      final a = points.first;
+      final b = points.last;
       if (a.dy < -40 && b.dy < -40) continue;
       final color = t.droppedAt != null
           ? const Color(0xffed8b56)
@@ -83,9 +88,14 @@ class TimelinePainter extends CustomPainter {
           : blue;
       final paint = Paint()
         ..color = color.withValues(alpha: 0.8)
+        ..style = PaintingStyle.stroke
         ..strokeWidth = stroke
         ..strokeCap = StrokeCap.round;
-      canvas.drawLine(a, b, paint);
+      final path = Path()..moveTo(a.dx, a.dy);
+      for (final point in points.skip(1)) {
+        path.lineTo(point.dx, point.dy);
+      }
+      canvas.drawPath(path, paint);
       canvas.drawCircle(b, stroke / 2, Paint()..color = color);
       if (t.droppedAt != null) {
         final cross = Paint()
@@ -105,7 +115,7 @@ class TimelinePainter extends CustomPainter {
       if ((b - a).distance > 25) {
         final midpoint = Offset((a.dx + b.dx) / 2, (a.dy + b.dy) / 2);
         final label =
-            '${t.ack
+            '${t.delayed ? '延迟 ' : ''}${t.ack
                 ? t.nak
                       ? 'NAK '
                       : 'ACK '
@@ -130,7 +140,7 @@ class TimelinePainter extends CustomPainter {
     final remaining = sim.sender.deadlines.keys.toSet();
     for (final t in sim.transmissions.reversed) {
       if (t.ack || !remaining.remove(t.frame)) continue;
-      final (start, _) = _line(t, size);
+      final start = _line(t, size).first;
       final text = TextPainter(
         text: TextSpan(
           text:

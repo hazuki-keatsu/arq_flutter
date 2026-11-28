@@ -15,10 +15,12 @@ abstract class CumulativeProtocol implements ArqProtocol {
   @override
   void acknowledge(Sender sender, int frame, double time, double timeout) {
     sender.deadlines.clear();
-    for (var i = sender.base; i < frame; i++) {
-      sender.sent.remove(i);
+    while (sender.base != frame) {
+      sender.sent.remove(sender.base);
+      sender.payloads.remove(sender.base);
+      sender.acknowledged++;
+      sender.base = (sender.base + 1) % sequenceSpace;
     }
-    sender.base = frame;
     if (sender.sent.contains(sender.base)) {
       sender.deadlines[sender.base] = time + timeout;
     }
@@ -28,18 +30,19 @@ abstract class CumulativeProtocol implements ArqProtocol {
   void receive(
     Receiver receiver,
     int frame,
+    int payload,
     void Function(int) ack,
     void Function(int) nak,
     void Function(String) log,
   ) {
     if (frame == receiver.expected) {
-      receiver.delivered.add(frame);
-      receiver.expected++;
+      receiver.delivered.add(payload);
+      receiver.expected = (receiver.expected + 1) % sequenceSpace;
       log('按序交付数据帧 ${frame % sequenceSpace}');
       ack(receiver.expected);
     } else {
       log('帧 ${frame % sequenceSpace} 失序或重复，丢弃');
-      if (frame < receiver.expected) ack(receiver.expected);
+      ack(receiver.expected);
     }
   }
 }

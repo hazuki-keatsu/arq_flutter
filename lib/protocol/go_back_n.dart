@@ -17,7 +17,7 @@ class GoBackNProtocol extends CumulativeProtocol {
     void Function(int) resend,
     void Function(int) scheduleResend,
   ) {
-    for (var i = sender.base; i < sender.next; i++) {
+    for (var i = sender.base; i != sender.next; i = (i + 1) % sequenceSpace) {
       if (sender.sent.contains(i)) scheduleResend(i);
     }
   }

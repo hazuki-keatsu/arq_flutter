@@ -6,6 +6,8 @@ class Sender {
   final ArqProtocol protocol;
   int base = 0;
   int next = 0;
+  int acknowledged = 0;
+  final Map<int, int> payloads = {};
   final Map<int, double> deadlines = {};
   final Set<int> sent = {};
 
