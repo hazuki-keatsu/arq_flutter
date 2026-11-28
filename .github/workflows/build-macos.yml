@@ -1,0 +1,28 @@
+name: Build macOS
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.3'
+          channel: stable
+      - run: flutter pub get
+      - run: flutter build macos --release --config-only
+      - run: xcodebuild -quiet -workspace macos/Runner.xcworkspace -scheme Runner -configuration Release -derivedDataPath build/macos CODE_SIGNING_ALLOWED=NO build
+      - run: ditto -c -k --sequesterRsrc --keepParent build/macos/Build/Products/Release/arq.app arq-macos.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arq-macos
+          path: arq-macos.zip
+          if-no-files-found: error
